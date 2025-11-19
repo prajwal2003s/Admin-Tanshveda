@@ -7,7 +7,7 @@ import { createClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { Input } from "@/components/ui/input";
+import { Printer, MessageCircle, CheckCircle, AlertCircle } from "lucide-react";
 
 export default function OrderDetailsPage() {
   const params = useParams();
@@ -15,137 +15,133 @@ export default function OrderDetailsPage() {
   const orderId = params.id as string;
   const [order, setOrder] = useState<any>(null);
   const [loading, setLoading] = useState(true);
-  const [trackingLink, setTrackingLink] = useState("");
-  const [reviewDate, setReviewDate] = useState("");
   const supabase = createClient();
 
+  // 1. Realtime Data Fetching
   useEffect(() => {
     const fetchOrder = async () => {
-      try {
-        const { data, error } = await supabase
-          .from("orders")
-          .select(`
-            *,
-            customer:customers (name, email, phone),
-            payments (*)
-          `)
-          .eq("id", orderId)
-          .single();
+      const { data, error } = await supabase
+        .from("orders")
+        .select(`*, customers (name, email, phone)`) // Note: tumhare table me shayad 'customers' ya 'customer' relation hai, check kar lena
+        .eq("id", orderId)
+        .single();
 
-        if (error) throw error;
-        setOrder(data);
-      } catch (error) {
-        console.error("Error fetching order:", error);
-      } finally {
-        setLoading(false);
-      }
+      if (!error) setOrder(data);
+      setLoading(false);
     };
 
     fetchOrder();
+
+    // Realtime subscription taaki status change hote hi dikhe
+    const channel = supabase
+      .channel('order-detail-updates')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'orders', filter: `id=eq.${orderId}` }, 
+        (payload) => { fetchOrder() }
+      )
+      .subscribe();
+
+    return () => { supabase.removeChannel(channel) };
   }, [orderId]);
 
-  const handlePaymentDone = async () => {
-    try {
-      const { error } = await supabase
-        .from("orders")
-        .update({ payment_status: "completed" })
-        .eq("id", orderId);
+  // 2. WhatsApp Logic
+  const handleWhatsAppCheck = () => {
+    if (!order) return;
 
-      if (error) throw error;
+    const customerPhone = order.customers?.phone || ""; 
+    // Phone formatting (India ke liye +91 ensure karein)
+    const formattedPhone = customerPhone.replace(/\D/g, ''); // Sirf numbers rakhega
+    const finalPhone = formattedPhone.length === 10 ? `91${formattedPhone}` : formattedPhone;
 
-      const message = `🎉 Hi ${order.customer.name}! Your payment for order ${order.order_number} has been received.`;
-      alert(message);
+    const trackingLink = `https://www.tanshveda.com/track-order/${order.order_number}`;
+    
+    let message = "";
 
-      setOrder({ ...order, payment_status: "completed" });
-      
-      setTimeout(() => {
-        router.push(`/orders/${orderId}/receipt`);
-      }, 1000);
-    } catch (error) {
-      console.error("Error updating payment status:", error);
+    if (order.payment_status === "completed") {
+      message = `Hello ${order.customers?.name} 👋,\n\nApka payment receive ho gaya hai! ✅\nOrder ID: *${order.order_number}*\n\nAap apna order yahan track kar sakte hain:\n${trackingLink}\n\nThanks,\nTanshveda`;
+    } else {
+      message = `Hello ${order.customers?.name} 👋,\n\nApka Order ID: *${order.order_number}* pending hai kyunki payment complete nahi hua hai. ⚠️\n\nPlease payment complete karein taaki hum ise dispatch kar sakein.\n\nPayment Link: https://www.tanshveda.com/pay/${order.id}\n\nThanks,\nTanshveda`;
     }
+
+    // WhatsApp Web kholna
+    window.open(`https://wa.me/${finalPhone}?text=${encodeURIComponent(message)}`, '_blank');
   };
 
-  const handlePaymentPending = async () => {
-    const msg = `Hi ${order.customer.name}, Payment for your order ${order.order_number} is pending.`;
-    alert(msg);
+  // 3. Go to Receipt Page
+  const handleGenerateReceipt = () => {
+    router.push(`/orders/${orderId}/receipt`);
   };
 
-  const handleDispatch = async () => {
-    if (!trackingLink) {
-      alert("Please enter a tracking link");
-      return;
-    }
-
-    try {
-      const { error } = await supabase
-        .from("orders")
-        .update({
-          status: "shipped",
-          tracking_number: trackingLink,
-        })
-        .eq("id", orderId);
-
-      if (error) throw error;
-
-      const msg = `📦 Hi ${order.customer.name}! Your order has been dispatched! Track here: ${trackingLink}`;
-      alert(msg);
-
-      setOrder({
-        ...order,
-        status: "shipped",
-        tracking_number: trackingLink,
-      });
-      setTrackingLink("");
-    } catch (error) {
-      console.error("Error updating dispatch status:", error);
-    }
-  };
-
-  const handleDelivered = async () => {
-    if (!reviewDate) {
-      alert("Please enter review date");
-      return;
-    }
-
-    try {
-      const { error } = await supabase
-        .from("orders")
-        .update({ status: "delivered" })
-        .eq("id", orderId);
-
-      if (error) throw error;
-
-      const msg = `✅ Hi ${order.customer.name}! Your order is delivered! Review after ${reviewDate} days.`;
-      alert(msg);
-
-      setOrder({ ...order, status: "delivered" });
-      setReviewDate("");
-    } catch (error) {
-      console.error("Error updating delivery status:", error);
-    }
-  };
-
-  if (loading) return <div className="p-8">Loading...</div>;
-  if (!order) return <div className="p-8">Order not found</div>;
+  if (loading) return <div className="p-10 flex justify-center">Loading details...</div>;
+  if (!order) return <div className="p-10 text-red-500">Order not found!</div>;
 
   return (
-    <div className="min-h-screen bg-gradient-to-b from-amber-50 to-white">
-      <div className="max-w-4xl mx-auto px-4 py-12">
-        <Link href="/orders">
-          <Button variant="outline">← Back</Button>
-        </Link>
+    <div className="min-h-screen bg-gray-50 p-8">
+      <div className="max-w-5xl mx-auto">
+        {/* Header Actions */}
+        <div className="flex justify-between items-center mb-6">
+          <Link href="/orders">
+            <Button variant="outline">← Back to Orders</Button>
+          </Link>
+          <div className="flex gap-3">
+            <Button onClick={handleWhatsAppCheck} className="bg-green-600 hover:bg-green-700 text-white gap-2">
+              <MessageCircle size={18} /> Check Payment & WhatsApp
+            </Button>
+            <Button onClick={handleGenerateReceipt} variant="secondary" className="gap-2">
+              <Printer size={18} /> Generate Receipt
+            </Button>
+          </div>
+        </div>
 
-        <Card className="mt-6">
-          <CardHeader>
-            <CardTitle>{order.order_number}</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <p>Name: {order.customer.name}</p>
-            <p>Email: {order.customer.email}</p>
-            <p>Phone: {order.customer.phone}</p>
-          </CardContent>
-        </Card>
+        {/* Details Cards */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+          {/* Main Order Info */}
+          <Card className="md:col-span-2">
+            <CardHeader className="bg-white border-b">
+              <div className="flex justify-between">
+                 <div>
+                   <CardTitle className="text-xl">Order #{order.order_number}</CardTitle>
+                   <p className="text-sm text-gray-500">Placed on {new Date(order.created_at).toLocaleDateString()}</p>
+                 </div>
+                 <Badge className={order.payment_status === 'completed' ? 'bg-green-600' : 'bg-red-500'}>
+                    {order.payment_status?.toUpperCase()}
+                 </Badge>
+              </div>
+            </CardHeader>
+            <CardContent className="p-6 space-y-4">
+              <div className="flex justify-between border-b pb-4">
+                <span className="font-medium">Product</span>
+                <span>{order.product_name} (x{order.product_quantity})</span>
+              </div>
+              <div className="flex justify-between font-bold text-lg">
+                <span>Total Amount</span>
+                <span>₹{order.total_amount}</span>
+              </div>
+            </CardContent>
+          </Card>
+
+          {/* Customer Info */}
+          <Card>
+            <CardHeader className="bg-gray-100 border-b">
+              <CardTitle className="text-md">Customer Details</CardTitle>
+            </CardHeader>
+            <CardContent className="p-6 space-y-3">
+              <p><strong>Name:</strong> {order.customers?.name}</p>
+              <p><strong>Email:</strong> {order.customers?.email}</p>
+              <p><strong>Phone:</strong> {order.customers?.phone}</p>
+              <div className="pt-4">
+                {order.payment_status === 'completed' ? (
+                  <div className="flex items-center text-green-600 gap-2 p-2 bg-green-50 rounded">
+                    <CheckCircle size={16} /> Payment Verified
+                  </div>
+                ) : (
+                  <div className="flex items-center text-red-600 gap-2 p-2 bg-red-50 rounded">
+                    <AlertCircle size={16} /> Payment Pending
+                  </div>
+                )}
+              </div>
+            </CardContent>
+          </Card>
+        </div>
       </div>
     </div>
   );
